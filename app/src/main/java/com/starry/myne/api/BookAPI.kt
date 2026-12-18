@@ -47,7 +47,7 @@ import kotlin.coroutines.resume
  */
 class BookAPI(context: Context) {
 
-    private val baseApiUrl = "https://myne.abyx.in/books"
+    private val baseApiUrl = "https://myne.kels.fyi/books"
 
     private val okHttpClient by lazy {
         // Create an OkHttpClient with a cache and a network interceptor.
