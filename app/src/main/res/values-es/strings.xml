@@ -74,8 +74,17 @@
     <!--Reader Screen -->
     <string name="reader_max_font_size_reached">Lo sentimos, no puede subir más</string>
     <string name="reader_min_font_size_reached">Lo sentimos, no puede bajar más</string>
+    <string name="reader_max_line_height_reached">Altura de línea máxima alcanzada</string>
+    <string name="reader_min_line_height_reached">Altura de línea mínima alcanzada</string>
     <string name="reader_font_style_chooser">Change FontStyle</string>
     <string name="reader_chapter_list_title">Capítulos</string>
+    <string name="reader_bookmarks_list_title">Marcadores</string>
+    <string name="reader_bookmark_added">Marcador añadido</string>
+    <string name="reader_bookmark_removed">Marcador eliminado</string>
+    <string name="reader_sepia_mode_on">Modo sepia: activado</string>
+    <string name="reader_sepia_mode_off">Modo sepia: desactivado</string>
+    <string name="reader_auto_scroll_start">Iniciar desplazamiento automático</string>
+    <string name="reader_auto_scroll_stop">Detener desplazamiento automático</string>
     <!-- Text selection -->
     <string name="copy">Copiar</string>
     <string name="copied">¡Copiado!</string>
@@ -97,6 +106,9 @@
     <string name="locale_setting_not_found">¡Lo siento! Esta función aún no está soportada por tu sistema operativo.</string>
     <string name="open_library_at_start_setting">Abrir la biblioteca al iniciar</string>
     <string name="open_library_at_start_setting_desc">Abrir la pantalla de la biblioteca al iniciar la aplicación.</string>
+    <string name="reader_dnd_setting">No molestar</string>
+    <string name="reader_dnd_setting_desc">Activar automáticamente el modo No molestar al leer.</string>
+    <string name="reader_dnd_permission_error">Concede acceso a No molestar para usar esta función.</string>
     <string name="display_setting_header">Mostrar</string>
     <string name="theme_setting">Tema por defecto</string>
     <string name="theme_dialog_title">Cambiar tema</string>
@@ -125,6 +137,8 @@
     <string name="read_book_button">Empezar a leer</string>
     <string name="download_book_button">Descargar</string>
     <string name="download_started">¡Descarga iniciada!</string>
+    <string name="public_domain">DP</string>
+    <string name="not_public_domain">NDP</string>
     <string name="book_synopsis">Sinopsis</string>
     <string name="book_synopsis_not_found">No disponible</string>
     <!-- About Screen -->
