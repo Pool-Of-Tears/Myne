@@ -1,0 +1,4 @@
+- Added Polish translation.
+- Added Traditional Chinese (Taiwan) translation.
+- Updated few other translations.
+- Some minor bug fixes and enhancements.
