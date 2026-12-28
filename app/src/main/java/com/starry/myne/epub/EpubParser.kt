@@ -23,6 +23,7 @@ import android.util.Log
 import com.starry.myne.epub.models.EpubBook
 import com.starry.myne.epub.models.EpubChapter
 import com.starry.myne.epub.models.EpubImage
+import com.starry.myne.epub.models.EpubSection
 import com.starry.myne.epub.models.ReaderItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,6 +42,8 @@ class EpubParser {
 
     companion object {
         const val TAG = "EpubParser"
+
+        private val CHAPTER_EXTENSIONS = listOf(".xhtml", ".xml", ".html", ".htm")
     }
 
     /**
@@ -160,32 +163,31 @@ class EpubParser {
                     .filterNot { it.isDirectory }
                     .associateBy { it.name }
 
-                val (fragmentPath, fragmentId) = if ('#' in chapter.absPath) {
-                    val (path, id) = chapter.absPath.split("#", limit = 2)
-                    path to id
-                } else {
-                    chapter.absPath to null
-                }
-
-                val entry = entries[fragmentPath]
-                    ?: return@withContext ChapterContent("", emptyList())
-
-                val data = zipFile.getInputStream(entry).readBytes()
-
                 val epubFiles = entries.mapValues { (path, _) ->
                     EpubFile(absPath = path, data = byteArrayOf())
                 }
 
-                val parser = EpubXMLFileParser(
-                    fileAbsolutePath = fragmentPath,
-                    data = data,
-                    zipFile = epubFiles,
-                    fragmentId = fragmentId,
-                    nextFragmentId = chapter.nextFragmentId
-                )
+                var title = ""
+                val body = mutableListOf<ReaderItem>()
 
-                val res = parser.parseAsDocument()
-                ChapterContent(res.title ?: "", res.body)
+                for ((index, section) in chapter.sections.withIndex()) {
+                    val entry = entries[section.absPath] ?: continue
+                    val res = EpubXMLFileParser(
+                        fileAbsolutePath = section.absPath,
+                        data = zipFile.getInputStream(entry).readBytes(),
+                        zipFile = epubFiles,
+                        fragmentId = section.fragmentId,
+                        endFragmentIds = section.endFragmentIds,
+                        isContinuation = index > 0
+                    ).parseAsDocument()
+
+                    if (index == 0) title = res.title ?: ""
+                    body.addAll(res.body)
+                    // The next chapter starts in this file.
+                    if (res.reachedEndFragment) break
+                }
+
+                ChapterContent(title, body)
             }
         }
     }
@@ -317,7 +319,12 @@ class EpubParser {
         // to ensure that it is a valid ToC file.
         val chapters = if (shouldUseToc && isTocReliable && !isTocIncomplete) {
             Log.d(TAG, "Parsing based on ToC file")
-            parseUsingTocFile(tocNavPoints, hrefRootPath)
+            val spinePaths = document.spine.selectChildTag("itemref")
+                .ifEmpty { document.spine.selectChildTag("opf:itemref") }
+                .filter { it.getAttribute("linear") != "no" }
+                .mapNotNull { manifestItems[it.getAttribute("idref")]?.absPath }
+                .filter { path -> CHAPTER_EXTENSIONS.any { path.endsWith(it, ignoreCase = true) } }
+            parseUsingTocFile(tocNavPoints, hrefRootPath, spinePaths)
         } else {
             Log.d(
                 TAG,
@@ -462,48 +469,91 @@ class EpubParser {
      *
      * @param tocNavPoints The list of navPoints in the ToC file.
      * @param hrefRootPath The root path of the href attribute.
+     * @param spinePaths The absolute paths of the files in reading order.
      * @return The list of parsed chapters.
      */
     private fun parseUsingTocFile(
         tocNavPoints: List<Element>,
         hrefRootPath: File,
+        spinePaths: List<String>,
     ): List<EpubChapter> {
-        // Parse each chapter entry.
-        return tocNavPoints.mapIndexedNotNull { index, navPoint ->
+        // Resolve the title and the file path (with fragment ID) of each chapter entry.
+        val entries = tocNavPoints.mapNotNull { navPoint ->
             val title =
                 navPoint.selectFirstChildTag("navLabel")?.selectFirstChildTag("text")?.textContent
             val chapterSrc = navPoint.selectFirstChildTag("content")?.getAttributeValue("src")
                 ?.decodedURL?.hrefAbsolutePath(hrefRootPath)
+            chapterSrc?.let { title to it }
+        }
 
-            if (chapterSrc != null) {
-                // Check if the chapter source contains a fragment ID
-                val fragmentPath = chapterSrc.substringBefore('#')
-                // Find next fragment ID if it exists in the same file
-                var nextFragmentId: String? = null
-                if (index < tocNavPoints.size - 1) {
-                    val nextChapterSrc = tocNavPoints[index + 1].selectFirstChildTag("content")
-                        ?.getAttributeValue("src")?.decodedURL?.hrefAbsolutePath(hrefRootPath)
-                    if (nextChapterSrc != null && '#' in nextChapterSrc) {
-                        val (nextPath, nextId) = nextChapterSrc.split("#", limit = 2)
-                        if (nextPath == fragmentPath) {
-                            nextFragmentId = nextId
-                        }
-                    }
-                }
+        // The places in each file where chapters start, null stands for the start of the file.
+        val chapterStarts = entries.map { (_, src) -> src }
+            .groupBy({ it.substringBefore('#') }, { it.fragmentIdOrNull() })
 
-                EpubChapter(
-                    chapterId = generateId(),
-                    absPath = chapterSrc,
-                    title = title?.takeIf { it.isNotEmpty() } ?: "Chapter ${index + 1}",
-                    body = emptyList(), // Lazy loaded later.
-                    nextFragmentId = nextFragmentId
-                )
+        return entries.mapIndexed { index, (title, chapterSrc) ->
+            val filePath = chapterSrc.substringBefore('#')
+            val fragmentId = chapterSrc.fragmentIdOrNull()
 
+            val sections = if (chapterSrc == entries.getOrNull(index + 1)?.second) {
+                // Both entries point to the same place (e.g. a part and its first chapter),
+                // the text belongs to the last one.
+                emptyList()
             } else {
-                null
+                val ownSection = EpubSection(
+                    absPath = filePath,
+                    fragmentId = fragmentId,
+                    endFragmentIds = chapterStarts.getValue(filePath)
+                        .filterNotNull().filter { it != fragmentId }.toSet()
+                )
+                listOf(ownSection) + findFollowingSections(filePath, spinePaths, chapterStarts)
             }
-        }.toList()
+
+            EpubChapter(
+                chapterId = generateId(),
+                absPath = chapterSrc,
+                title = title?.takeIf { it.isNotEmpty() } ?: "Chapter ${index + 1}",
+                body = emptyList(), // Lazy loaded later.
+                sections = sections
+            )
+        }
     }
+
+    /**
+     * Find the files after the given one which continue its last chapter. A chapter can be split
+     * into several files while the table of contents (ToC) only points to the first one.
+     * This method is called from [parseUsingTocFile].
+     *
+     * @param filePath The absolute path of the file.
+     * @param spinePaths The absolute paths of the files in reading order.
+     * @param chapterStarts The fragment IDs where chapters start, by file path.
+     * @return The sections up to the start of the next chapter.
+     */
+    private fun findFollowingSections(
+        filePath: String,
+        spinePaths: List<String>,
+        chapterStarts: Map<String, List<String?>>
+    ): List<EpubSection> {
+        val sections = mutableListOf<EpubSection>()
+        val position = spinePaths.indexOf(filePath)
+        if (position == -1) return sections
+
+        for (path in spinePaths.drop(position + 1)) {
+            val starts = chapterStarts[path]
+            if (starts == null) {
+                sections.add(EpubSection(path))
+                continue
+            }
+            // The text before the first chapter of this file still belongs to the previous one.
+            if (null !in starts) {
+                sections.add(EpubSection(path, endFragmentIds = starts.filterNotNull().toSet()))
+            }
+            break
+        }
+        return sections
+    }
+
+    private fun String.fragmentIdOrNull(): String? =
+        substringAfter('#', "").takeIf { it.isNotEmpty() }
 
     /**
      * Parse the EPUB file using the spine.
@@ -520,14 +570,13 @@ class EpubParser {
         files: Map<String, EpubFile>,
     ): List<EpubChapter> {
         var chapterIndex = 0
-        val chapterExtensions = listOf("xhtml", "xml", "html", "htm").map { ".$it" }
 
         return spine.selectChildTag("itemref")
             .ifEmpty { spine.selectChildTag("opf:itemref") }
             .asSequence() // as sequence to avoid creating a copy of the list
             .mapNotNull { manifestItems[it.getAttribute("idref")] }
             .filter { item ->
-                chapterExtensions.any {
+                CHAPTER_EXTENSIONS.any {
                     item.absPath.endsWith(it, ignoreCase = true)
                 } || item.mediaType.startsWith("image/")
             }

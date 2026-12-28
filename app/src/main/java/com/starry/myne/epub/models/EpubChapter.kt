@@ -24,12 +24,25 @@ package com.starry.myne.epub.models
  * @param absPath The absolute path of the chapter.
  * @param title The title of the chapter.
  * @param body The body of the chapter as a list of [ReaderItem].
- * @param nextFragmentId The ID of the next fragment in the same file.
+ * @param sections The parts of the book's files that hold the text of the chapter, in reading order.
  */
 data class EpubChapter(
     val chapterId: String,
     val absPath: String,
     val title: String,
     val body: List<ReaderItem> = emptyList(),
-    val nextFragmentId: String? = null
+    val sections: List<EpubSection> = listOf(EpubSection(absPath))
+)
+
+/**
+ * Represents a part of a file in an epub book.
+ *
+ * @param absPath The absolute path of the file.
+ * @param fragmentId The ID of the element where the part starts, null for the start of the file.
+ * @param endFragmentIds The IDs where other chapters start. The part ends at the first one of them.
+ */
+data class EpubSection(
+    val absPath: String,
+    val fragmentId: String? = null,
+    val endFragmentIds: Set<String> = emptySet()
 )

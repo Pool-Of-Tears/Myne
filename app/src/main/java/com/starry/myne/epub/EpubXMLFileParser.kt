@@ -25,6 +25,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import org.jsoup.parser.Parser
+import org.jsoup.parser.Tag
+import org.jsoup.parser.TagSet
 import java.io.File
 import kotlin.io.path.invariantSeparatorsPathString
 
@@ -34,15 +37,17 @@ import kotlin.io.path.invariantSeparatorsPathString
  * @property fileAbsolutePath The absolute path of the XML file.
  * @property data The raw data of the XML file.
  * @property zipFile The map of file paths to their respective [EpubParser.EpubFile] instances.
- * @property fragmentId The ID of the fragment to extract from the XML file.
- * @property nextFragmentId The ID of the next fragment to extract from the XML file.
+ * @property fragmentId The ID of the element where the chapter starts, null for the start of the file.
+ * @property endFragmentIds The IDs of the elements where other chapters start.
+ * @property isContinuation Whether the file continues a chapter that starts in a previous file.
  */
 class EpubXMLFileParser(
     val fileAbsolutePath: String,
     val data: ByteArray,
     private val zipFile: Map<String, EpubParser.EpubFile>,
     private val fragmentId: String? = null,
-    private val nextFragmentId: String? = null
+    private val endFragmentIds: Set<String> = emptySet(),
+    private val isContinuation: Boolean = false
 ) {
 
     /**
@@ -50,8 +55,13 @@ class EpubXMLFileParser(
      *
      * @property title The title of the XML document.
      * @property body The body content of the XML document as a list of [ReaderItem].
+     * @property reachedEndFragment Whether another chapter starts later in this XML document.
      */
-    data class Output(val title: String?, val body: List<ReaderItem>)
+    data class Output(
+        val title: String?,
+        val body: List<ReaderItem>,
+        val reachedEndFragment: Boolean
+    )
 
     // The parent folder of the XML file.
     private val fileParentFolder: File = File(fileAbsolutePath).parentFile ?: File("")
@@ -81,90 +91,80 @@ class EpubXMLFileParser(
      * @return [Output] The title and body content of the XML document.
      */
     fun parseAsDocument(): Output {
-        val document = Jsoup.parse(data.inputStream(), "UTF-8", "")
+        // XHTML files can contain empty tags like <a id="..."/>. By default they are read as
+        // opening tags, which then wrap the rest of the document.
+        val parser = Parser.htmlParser()
+            .tagSet(TagSet.Html().onNewTag { it.set(Tag.SelfClose) })
+        val document = Jsoup.parse(data.inputStream(), "UTF-8", "", parser)
+        val bodyElement = document.body()
 
-        val title: String
-        val bodyContent: List<ReaderItem>
-        val bodyElement: Element?
-
-        if (fragmentId != null) {
-            // Check if the fragment ID represents a <div> tag
-            bodyElement = document.selectFirst("div#$fragmentId")
-
-            if (bodyElement != null) {
-                // If the fragment ID represents a <div> tag, fetch the entire body content
-                Log.d(
-                    TAG,
-                    "Fragment ID: $fragmentId represents a <div> tag. Using the fragment ID."
-                )
-                val header = bodyElement.selectFirst(HEADER_SELECTORS) ?: document.selectFirst(
-                    HEADER_SELECTORS
-                )
-                title = header?.text() ?: ""
-                header?.remove()
-                bodyContent = processNodes(bodyElement.childNodes())
-            } else {
-                Log.d(
-                    TAG,
-                    "Fragment ID: $fragmentId doesn't represent a <div> tag. Using the fragment and next fragment logic."
-                )
-                // If the fragment ID doesn't represent a <div> tag, use the fragment and next fragment logic
-                val fragmentElement = document.selectFirst("#$fragmentId")
-                // Check if fragment itself is a header
-                val header = if (fragmentElement != null && fragmentElement.isHeader) {
-                    fragmentElement
-                } else {
-                    fragmentElement?.selectFirst(HEADER_SELECTORS)
-                }
-                title = header?.text() ?: ""
-                val fragmentNodes = mutableListOf<Node>()
-                var currentNode: Node? = if (header != null && header == fragmentElement) {
-                    fragmentElement.nextSibling()
-                } else {
-                    fragmentElement
-                }
-                val nextFragmentIdElement = if (nextFragmentId != null) {
-                    document.selectFirst("#$nextFragmentId")
-                } else {
-                    null
-                }
-                header?.remove()
-
-                while (currentNode != null && currentNode != nextFragmentIdElement) {
-                    fragmentNodes.add(currentNode)
-                    currentNode = getNextSibling(currentNode)
-                }
-                bodyContent = processNodes(fragmentNodes)
-            }
-        } else {
-            // If no fragment ID is provided, fetch the entire body content
-            Log.d(TAG, "No fragment ID provided. Fetching the entire body content.")
-            bodyElement = document.body()
-            val header = document.selectFirst(HEADER_SELECTORS)
-            title = header?.text() ?: ""
-            header?.remove()
-            bodyContent = processNodes(bodyElement.childNodes())
+        // A chapter whose fragment is missing starts at the beginning of its file,
+        // so there is nothing left for the previous chapter.
+        if (isContinuation && endFragmentIds.any { document.getElementById(it) == null }) {
+            return Output(title = "", body = emptyList(), reachedEndFragment = true)
         }
 
-        // If the body is empty after fragment-based parsing, fallback to full file content.
-        // This handles some edge cases where the fragment ID points to a location at the
-        // very end of a file or just before a page break.
-        val finalBody = if (bodyContent.isEmpty() && fragmentId != null) {
-            Log.w(TAG, "Empty body content for fragment $fragmentId. Falling back to full file.")
-            processNodes(document.body().childNodes())
+        val fragmentElement = fragmentId?.let { document.getElementById(it) }
+        if (fragmentId != null && fragmentElement == null) {
+            Log.w(TAG, "Fragment $fragmentId not found. Using the start of the file.")
+        }
+        val endElement = findEndElement(bodyElement, fragmentElement)
+        endElement?.removeEverythingFrom()
+
+        val header = when {
+            // The title belongs to the file where the chapter starts.
+            isContinuation -> null
+            fragmentId == null -> document.selectFirst(HEADER_SELECTORS)
+            else -> fragmentElement?.selectFirst(HEADER_SELECTORS)
+        }
+        val title = header?.text() ?: ""
+
+        // The fragment itself is never removed, its position in the document is still needed.
+        if (header !== fragmentElement) header?.remove()
+
+        val bodyContent = if (fragmentElement == null || fragmentElement === bodyElement) {
+            processNodes(bodyElement.childNodes())
         } else {
-            bodyContent
+            // A <div> can hold more than its title, so it is kept even if it is the header.
+            val isTitleOnly = header === fragmentElement && fragmentElement.tagName() != "div"
+            val fragmentNodes = if (isTitleOnly) emptyList() else listOf(fragmentElement)
+            // The chapter goes on after the fragment and then after each of its parents.
+            processNodes(fragmentNodes + fragmentElement.nextSiblingNodes()) +
+                    fragmentElement.parents().takeWhile { it !== bodyElement }
+                        .flatMap { processNodes(it.nextSiblingNodes()) }
         }
 
         return Output(
             title = title.smartTrim(),
-            body = finalBody
+            body = bodyContent,
+            reachedEndFragment = endElement != null
         )
     }
 
-    private val Element.isHeader: Boolean
-        get() = tagName() in listOf("h1", "h2", "h3", "h4", "h5", "h6")
-                || hasClass("title") || hasClass("chapter-title") || hasClass("header")
+    // Finds the first element after the start of this chapter where another chapter starts.
+    private fun findEndElement(body: Element, startElement: Element?): Element? {
+        if (endFragmentIds.isEmpty()) return null
+        val elements = body.allElements
+        // If the start is not found (-1), the chapter starts at the beginning of the file.
+        val startIndex = elements.indexOfFirst { it === startElement }
+        return elements.withIndex()
+            .filter { it.value.id() in endFragmentIds }
+            // Unclosed tags are repeated by the HTML parser, only the first one is a start.
+            .distinctBy { it.value.id() }
+            .firstOrNull { it.index > startIndex }?.value
+    }
+
+    // Removes this element and everything that comes after it in the document.
+    private fun Element.removeEverythingFrom() {
+        for (node in listOf(this) + parents()) {
+            val parent = node.parent() ?: break
+            val nodesToKeep = parent.childNodes().take(node.siblingIndex() + 1)
+            parent.empty().appendChildren(nodesToKeep)
+        }
+        // The end can be the <body> itself, so its content has to go too.
+        empty()
+        remove()
+    }
 
     /**
      * Parses the input data as an image and returns the [ReaderItem.Image].
@@ -182,41 +182,6 @@ class EpubXMLFileParser(
             path = absolutePathImage,
             yrel = bitmap?.let { it.height.toFloat() / it.width.toFloat() } ?: 1.45f
         )
-    }
-
-    // Traverses the XML document to find the next sibling node.
-    private fun getNextSibling(currentNode: Node?): Node? {
-        var nextSibling: Node? = currentNode?.nextSibling()
-
-        if (nextSibling == null) {
-            var parentNode = currentNode?.parent()
-            while (parentNode != null) {
-                nextSibling = parentNode.nextSibling()
-                if (nextSibling != null) {
-                    // If the parent's next sibling is not null, traverse its descendants
-                    // to find the next node
-                    return traverseDescendants(nextSibling)
-                }
-                parentNode = parentNode.parent()
-            }
-        }
-
-        return nextSibling
-    }
-
-    // Traverses the descendants of a node to find the next node.
-    private fun traverseDescendants(node: Node): Node? {
-        val children = node.childNodes()
-        if (children.isNotEmpty()) {
-            return children.first()
-        }
-
-        val siblings = node.nextSiblingNodes()
-        if (siblings.isNotEmpty()) {
-            return traverseDescendants(siblings.first())
-        }
-
-        return null
     }
 
     // Rewrites the image node to XML for the next stage.
@@ -237,14 +202,21 @@ class EpubXMLFileParser(
         val items = mutableListOf<ReaderItem>()
         val inlineBuffer = mutableListOf<Node>()
 
-        fun flushInlineBuffer() {
-            if (inlineBuffer.isNotEmpty()) {
-                val spans = inlineBuffer.map { it.toHtmlSpan() }
-                if (spans.any { it.isNotBlank() }) {
-                    items.add(ReaderItem.Text(spans))
-                }
-                inlineBuffer.clear()
+        fun addParagraph(paragraphNodes: List<Node>) {
+            val spans = paragraphNodes.map { it.toHtmlSpan() }
+            if (spans.any { it.isNotBlank() }) {
+                items.add(ReaderItem.Text(spans))
+            } else {
+                // A paragraph without text can still hold images.
+                paragraphNodes.filterIsInstance<Element>()
+                    .flatMap { it.select("img, image") }
+                    .mapTo(items) { declareImgEntry(it) }
             }
+        }
+
+        fun flushInlineBuffer() {
+            addParagraph(inlineBuffer)
+            inlineBuffer.clear()
         }
 
         for (node in nodes) {
@@ -257,15 +229,18 @@ class EpubXMLFileParser(
                     val tagName = node.tagName()
                     when (tagName) {
                         in INLINE_TAGS -> {
-                            inlineBuffer.add(node)
+                            // Paragraphs that are wrapped in an inline tag stay separate items.
+                            if (node.allElements.any { it.isBlock }) {
+                                flushInlineBuffer()
+                                items.addAll(processNodes(node.childNodes()))
+                            } else {
+                                inlineBuffer.add(node)
+                            }
                         }
 
                         "p" -> {
                             flushInlineBuffer()
-                            val spans = node.childNodes().map { it.toHtmlSpan() }
-                            if (spans.any { it.isNotBlank() }) {
-                                items.add(ReaderItem.Text(spans))
-                            }
+                            addParagraph(node.childNodes())
                         }
 
                         in listOf("img", "image") -> {
