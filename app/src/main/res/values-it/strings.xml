@@ -74,8 +74,17 @@
     <!--Reader Screen -->
     <string name="reader_max_font_size_reached">Spiacenti, non si può andare più in alto!</string>
     <string name="reader_min_font_size_reached">Spiacenti, non si può andare più in basso!</string>
+    <string name="reader_max_line_height_reached">Altezza massima della riga raggiunta</string>
+    <string name="reader_min_line_height_reached">Altezza minima della riga raggiunta</string>
     <string name="reader_font_style_chooser">Cambia Font</string>
     <string name="reader_chapter_list_title">Capitoli</string>
+    <string name="reader_bookmarks_list_title">Segnalibri</string>
+    <string name="reader_bookmark_added">Segnalibro aggiunto</string>
+    <string name="reader_bookmark_removed">Segnalibro rimosso</string>
+    <string name="reader_sepia_mode_on">Modalità seppia: attiva</string>
+    <string name="reader_sepia_mode_off">Modalità seppia: disattivata</string>
+    <string name="reader_auto_scroll_start">Avvia scorrimento automatico</string>
+    <string name="reader_auto_scroll_stop">Ferma scorrimento automatico</string>
     <!-- Text selection -->
     <string name="copy">Copia</string>
     <string name="copied">Copiato!</string>
@@ -97,6 +106,9 @@
     <string name="locale_setting_not_found">Spiacenti! Questa funzione non è ancora supportata dal tuo sistema operativo.</string>
     <string name="open_library_at_start_setting">Apri la libreria all\'avvio</string>
     <string name="open_library_at_start_setting_desc">Apri la schermata della libreria all\'avvio dell\'app.</string>
+    <string name="reader_dnd_setting">Non disturbare</string>
+    <string name="reader_dnd_setting_desc">Attiva automaticamente la modalità Non disturbare durante la lettura.</string>
+    <string name="reader_dnd_permission_error">Concedi l\'accesso a Non disturbare per usare questa funzione.</string>
     <string name="display_setting_header">Mostra</string>
     <string name="theme_setting">Tema predefinito</string>
     <string name="theme_dialog_title">Cambia Tema</string>
@@ -125,6 +137,8 @@
     <string name="read_book_button">Inizia la lettura</string>
     <string name="download_book_button">Download</string>
     <string name="download_started">Download iniziato!</string>
+    <string name="public_domain">PD</string>
+    <string name="not_public_domain">NPD</string>
     <string name="book_synopsis">Riassunto del libro</string>
     <string name="book_synopsis_not_found">Non disponibile</string>
     <!-- About Screen -->
