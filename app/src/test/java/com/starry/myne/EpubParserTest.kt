@@ -19,6 +19,8 @@ package com.starry.myne
 import android.graphics.Bitmap
 import com.google.common.truth.Truth.assertThat
 import com.starry.myne.epub.EpubParser
+import com.starry.myne.epub.models.HtmlSpan
+import com.starry.myne.epub.models.ReaderItem
 import com.starry.myne.epub.parseXMLFile
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
@@ -145,6 +147,136 @@ class EpubParserTest {
         assertThat(epubBook.coverImage).isNotNull()
         assertThat(epubBook.coverImage).isInstanceOf(Bitmap::class.java)
         assertThat(epubBook.coverImage!!.byteCount).isGreaterThan(0)
+    }
+
+    @Test
+    fun testTocChapterContinuesInFollowingFiles(): Unit = runBlocking {
+        // The ToC only points to the titles, the text comes after them or in the next files.
+        val chapters = readChapters(
+            files = listOf(
+                "title1.xhtml" to "<p>ONE</p>",
+                "text1a.xhtml" to "<p>First text.</p>",
+                "text1b.xhtml" to "<h2>Not in the ToC</h2><p>More text.</p>",
+                "title2.xhtml" to "<p>TWO</p>",
+                "text2.xhtml" to "<p>Second text.</p>",
+                // The end of the second chapter is in the same file as the next ones.
+                "rest.xhtml" to """<p>Second end.</p><h2 id="c3">Three</h2><p>Third text.</p>
+                    <div id="c4"><p>FOUR</p></div><p>Fourth text.</p>"""
+            ),
+            toc = listOf("title1.xhtml", "title2.xhtml", "rest.xhtml#c3", "rest.xhtml#c4")
+        )
+
+        assertThat(chapters).containsExactly(
+            listOf("ONE", "First text.", "Not in the ToC", "More text."),
+            listOf("TWO", "Second text.", "Second end."),
+            listOf("Third text."),
+            listOf("FOUR", "Fourth text.")
+        ).inOrder()
+    }
+
+    @Test
+    fun testTocChaptersInOneFileAreNotRepeated(): Unit = runBlocking {
+        val chapters = readChapters(
+            files = listOf(
+                "book.xhtml" to """
+                    <h1 id="title">The Book</h1>
+                    <div id="part"><h2>Part One</h2>
+                        <div><h3 id="c1">One</h3><p>First text.</p></div>
+                        <p>First end.</p>
+                    </div>
+                    <div><div><h3 id="c2">Two</h3><p>Second text.</p></div>
+                    </div>
+                    <p>Second end.</p><p><a><img src="image.png"/></a></p><pre/>
+                    <h3 id="c3"><a id="link"/>Three</h3>
+                    <p>Third text.</p>
+                    <p>Third end.</p>
+                """,
+                "end.xhtml" to "<p>The end.</p>"
+            ),
+            toc = listOf(
+                "book.xhtml#title", "book.xhtml#part", "book.xhtml#c1",
+                "book.xhtml#c2", "book.xhtml#c3", "end.xhtml", "end.xhtml"
+            )
+        )
+
+        assertThat(chapters).containsExactly(
+            emptyList<String>(),
+            emptyList<String>(),
+            listOf("First text.", "First end."),
+            listOf("Second text.", "Second end.", "image.png"),
+            listOf("Third text.", "Third end."),
+            emptyList<String>(),
+            listOf("The end.")
+        ).inOrder()
+    }
+
+    @Test
+    fun testTocWithMissingFragment(): Unit = runBlocking {
+        val chapters = readChapters(
+            files = listOf(
+                "one.xhtml" to "<h1>One</h1><p>First text.</p>",
+                "two.xhtml" to "<h1>Two</h1><p>Second text.</p>",
+                "three.xhtml" to "<h1>Three</h1><p>Third text.</p>",
+                "four.xhtml" to "<h1>Four</h1><p>Fourth text.</p>"
+            ),
+            toc = listOf("one.xhtml", "two.xhtml#missing", "three.xhtml", "four.xhtml")
+        )
+
+        assertThat(chapters).containsExactly(
+            listOf("First text."),
+            listOf("Two", "Second text."),
+            listOf("Third text."),
+            listOf("Fourth text.")
+        ).inOrder()
+    }
+
+    // Reads the text and image items of each chapter of a book with the given files and ToC entries.
+    private suspend fun readChapters(
+        files: List<Pair<String, String>>, toc: List<String>
+    ): List<List<String>> {
+        val manifest = files.joinToString("") { (name, _) ->
+            """<item id="$name" href="$name" media-type="application/xhtml+xml"/>"""
+        }
+        val spine = files.joinToString("") { (name, _) -> """<itemref idref="$name"/>""" }
+        val navPoints = toc.joinToString("") {
+            """<navPoint><navLabel><text>Title</text></navLabel><content src="$it"/></navPoint>"""
+        }
+        val metadataFiles = listOf(
+            "META-INF/container.xml" to
+                    """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""",
+            "content.opf" to """<package><metadata/><manifest>$manifest
+                <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>
+                <spine toc="ncx">$spine</spine></package>""",
+            "toc.ncx" to "<ncx><navMap>$navPoints</navMap></ncx>"
+        )
+
+        val content = ByteArrayOutputStream()
+        ZipOutputStream(content).use { zip ->
+            val pages = files.map { (name, body) -> name to "<html><body>$body</body></html>" }
+            for ((name, text) in metadataFiles + pages) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+        }
+
+        val epubFile = createTempEpubFile(content.toByteArray())
+        try {
+            val book = epubParser.createEpubBook(epubFile.absolutePath, shouldUseToc = true)
+            return book.chapters.map { chapter ->
+                epubParser.getChapterBody(book.filePath, chapter).body.map { item ->
+                    if (item is ReaderItem.Image) item.path
+                    else (item as ReaderItem.Text).spans.joinToString("") { it.plainText() }.trim()
+                }
+            }
+        } finally {
+            epubFile.delete()
+        }
+    }
+
+    private fun HtmlSpan.plainText(): String = when (this) {
+        is HtmlSpan.Text -> text
+        is HtmlSpan.Tag -> children.joinToString("") { it.plainText() }
     }
 
     // Creates a sample EPUB file with two chapters and two images
